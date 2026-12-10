@@ -1,21 +1,45 @@
-﻿name: Build iOS IPA
+
+name: Build iOS IPA
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-ipa-build
+  cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: maxim-lobanov/setup-xcode@v1
-        with: { xcode-version: latest-stable }
-      - run: chmod +x build_unsigned.sh build_esign_ready_ipa.sh
-      - run: ./build_unsigned.sh
-      - run: ./build_esign_ready_ipa.sh build/MRC.ipa
-      - uses: actions/upload-artifact@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Build unsigned
+        run: |
+          chmod +x build_unsigned.sh
+          chmod +x build_esign_ready_ipa.sh
+          ./build_unsigned.sh
+
+      - name: Generate IPA
+        run: ./build_esign_ready_ipa.sh build/MRC.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
         with:
           name: MRC-ipa
           path: build/MRC.ipa
+          if-no-files-found: error          compression-level: 0
