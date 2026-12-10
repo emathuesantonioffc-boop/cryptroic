@@ -29,7 +29,9 @@ jobs:
           xcode-version: latest-stable
 
       - name: Build unsigned
+        shell: bash
         run: |
+          set -e
           chmod +x build_unsigned.sh
           chmod +x build_esign_ready_ipa.sh
           ./build_unsigned.sh
@@ -42,4 +44,5 @@ jobs:
         with:
           name: MRC-ipa
           path: build/MRC.ipa
-          if-no-files-found: error          compression-level: 0
+          if-no-files-found: error
+          compression-level: 0
