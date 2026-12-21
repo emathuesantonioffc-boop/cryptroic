@@ -1,4 +1,4 @@
-import Foundation
+﻿import Foundation
 import Darwin
 import UIKit
 
@@ -28,7 +28,7 @@ struct FileEntry: Identifiable, Hashable {
 
     var id: String { path }
     var sizeText: String {
-        if isDirectory { return "—" }
+        if isDirectory { return "â€”" }
         return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
     }
 }
@@ -65,35 +65,115 @@ enum ContainerStore {
         guard (try? PatchPathValidator.canonicalBundleIdentifier(bundleID)) == bundleID else {
             return nil
         }
+        if let p = resolveAppContainerPathSingle(bundleID: bundleID) { return p }
+        // Fallback: tenta variante FF (normal <-> MAX) se o bundle pedido nao resolver
+        let siblings: [String]
+        switch bundleID.lowercased() {
+        case "com.dts.freefireth": siblings = ["com.dts.freefiremax"]
+        case "com.dts.freefiremax": siblings = ["com.dts.freefireth"]
+        default: siblings = []
+        }
+        for alt in siblings {
+            if let p = resolveAppContainerPathSingle(bundleID: alt) {
+                log("patch: resolved via sibling bundle \(alt) for requested \(bundleID)")
+                return p
+            }
+        }
+        // Fallback final: qualquer bundle FreeFire instalado (cobre variantes regionais)
+        if bundleID.lowercased().contains("freefire") {
+            if let p = resolveAnyInstalledFreeFireContainer(preferred: bundleID) {
+                log("patch: resolved via any-installed FreeFire for requested \(bundleID)")
+                return p
+            }
+        }
+        return nil
+    }
+
+    private static func resolveAnyInstalledFreeFireContainer(preferred: String) -> String? {
+        let raw = installedAppInfo() as? [String: [String: Any]] ?? [:]
+        // prefer exact/known first, then any com.dts.freefire*
+        let preferredLower = preferred.lowercased()
+        let ordered = raw.keys.sorted { a, b in
+            let al = a.lowercased(); let bl = b.lowercased()
+            if al == preferredLower { return true }
+            if bl == preferredLower { return false }
+            let aIsFF = al.contains("com.dts.freefire"); let bIsFF = bl.contains("com.dts.freefire")
+            if aIsFF != bIsFF { return aIsFF }
+            return al < bl
+        }
+        for bid in ordered {
+            let lower = bid.lowercased()
+            guard lower.contains("com.dts.freefire") || lower.contains("freefire") else { continue }
+            guard let info = raw[bid] else { continue }
+            guard let containerValue = info["container"] else { continue }
+            let containerPath = (containerValue as? URL)?.path ?? (containerValue as? String)
+            guard let containerPath, !containerPath.isEmpty, isApplicationContainerPath(containerPath) else { continue }
+            log("patch: any-FF candidate matched installed bundle \(bid)")
+            return containerPath
+        }
+        // also try metadata scan for any freefire bundle
+        let fm = FileManager.default
+        var dirs = enumerateDirectoriesWithTraversalGrant(path: appDataRoot)
+        if dirs.isEmpty { dirs = enumerateDirectories(path: appDataRoot) }
+        if dirs.isEmpty, let fmDirs = try? fm.contentsOfDirectory(atPath: appDataRoot) {
+            dirs = fmDirs.map { (appDataRoot as NSString).appendingPathComponent($0) }
+        }
+        for full in dirs {
+            guard isApplicationContainerPath(full) else { continue }
+            let metadataPath = (full as NSString).appendingPathComponent(".com.apple.mobile_container_manager.metadata.plist")
+            guard fm.fileExists(atPath: metadataPath),
+                  let metadata = NSDictionary(contentsOfFile: metadataPath),
+                  let metaID = metadata["MCMMetadataIdentifier"] as? String else { continue }
+            let idLower = metaID.lowercased()
+            guard idLower.contains("com.dts.freefire") || idLower.contains("freefire") else { continue }
+            log("patch: any-FF metadata scan matched \(metaID) at \(full)")
+            return full
+        }
+        return nil
+    }
+
+    private static func resolveAppContainerPathSingle(bundleID: String) -> String? {
         var lookupError: NSString?
         if let path = MCMActivateContainerPath(2, bundleID, false, &lookupError),
            isApplicationContainerPath(path) {
-            log("patch: MHA-C2 resolved \(bundleID)")
+            log("patch: MCM-2 resolved \(bundleID)")
             return path
         }
         let detail = lookupError.map(String.init) ?? "unavailable"
-        log("patch: MHA-C2 could not resolve \(bundleID), detail=\(detail)")
+        log("patch: MCM-2 failed for \(bundleID): \(detail)")
 
-        // Fallback for iOS builds where MCM refuses to hand out sandbox
-        // tokens (e.g. iOS 18.1.x): scan the app-data root with the inode
-        // walk and read each container's MCM metadata plist directly. The
-        // raw reads only succeed when the sandbox escape is active.
+        if let fromAPI = resolveAppContainerPathFromInstalledInfo(bundleID: bundleID) {
+            log("patch: installedAppInfo resolved \(bundleID)")
+            return fromAPI
+        }
         if let scanned = resolveAppContainerPathByMetadataScan(bundleID: bundleID) {
-            log("patch: filesystem metadata scan resolved \(bundleID)")
+            log("patch: metadata scan resolved \(bundleID)")
             return scanned
         }
         return nil
     }
 
-    static func resolveAppContainerPathByMetadataScan(bundleID: String) -> String? {
-        // iOS < 26: kernel R/W is enough, no need to require full sandbox escape
-        if KernelExploit.requiresSandboxEscape, !KernelExploit.hasSandboxAccess() {
-            log("patch: metadata scan skipped — sandbox access not active")
-            return nil
+    private static func resolveAppContainerPathFromInstalledInfo(bundleID: String) -> String? {
+        let raw = installedAppInfo() as? [String: [String: Any]] ?? [:]
+        guard let info = raw[bundleID] else { return nil }
+        let containerPath = (info["container"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !containerPath.isEmpty else { return nil }
+        let canonical = ContainerDiscoveryMerger.canonicalPath(containerPath)
+        guard isApplicationContainerPath(canonical) else { return nil }
+        return canonical
+    }
+
+    private static func resolveAppContainerPathByMetadataScan(bundleID: String) -> String? {
+        let appDataRoot = "/var/mobile/Containers/Data/Application"
+        var dirs = enumerateDirectoriesWithTraversalGrant(path: appDataRoot)
+        if dirs.isEmpty { dirs = enumerateDirectories(path: appDataRoot) }
+        if dirs.isEmpty {
+            if let fmDirs = try? FileManager.default.contentsOfDirectory(atPath: appDataRoot) {
+                dirs = fmDirs.map { (appDataRoot as NSString).appendingPathComponent($0) }
+            }
         }
-        let dirs = enumerateDirectories(path: appDataRoot)
         guard !dirs.isEmpty else {
-            log("patch: metadata scan unavailable — no containers enumerated")
+            log("patch: metadata scan unavailable - no containers enumerated")
             return nil
         }
         for dir in dirs {
@@ -107,7 +187,7 @@ enum ContainerStore {
         return nil
     }
 
-    // MARK: Primary — MobileInstallation / LSApplicationWorkspace
+    // MARK: Primary â€” MobileInstallation / LSApplicationWorkspace
 
     static func installedAppsFromAPI() -> [InstalledApp] {
         let raw = installedAppInfo() as? [String: [String: Any]] ?? [:]
@@ -124,7 +204,7 @@ enum ContainerStore {
                     missingContainer += 1
                 }
             }
-            // Skip entries we cannot browse — empty path is dropped by mergers anyway.
+            // Skip entries we cannot browse â€” empty path is dropped by mergers anyway.
             guard !containerPath.isEmpty else { continue }
             apps.append(InstalledApp(
                 bundleID: bundleID,
@@ -708,11 +788,18 @@ enum ContainerStore {
         }
         let truncated = data.prefix(limit)
         if let text = String(data: truncated, encoding: .utf8) {
-            return data.count > limit ? text + "\n… [truncated]" : text
+            return data.count > limit ? text + "\nâ€¦ [truncated]" : text
         }
         if let text = String(data: truncated, encoding: .utf16) {
-            return data.count > limit ? text + "\n… [truncated]" : text
+            return data.count > limit ? text + "\nâ€¦ [truncated]" : text
         }
-        return "Binary data (\(data.count) bytes) — not text."
+        return "Binary data (\(data.count) bytes) â€” not text."
     }
 }
+
+
+
+
+
+
+

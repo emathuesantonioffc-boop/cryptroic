@@ -20,21 +20,15 @@ final class LicenseManager: ObservableObject {
     private let keyAccount  = "license-key"
 
     init() {
-        if let saved = storedKey(), !saved.isEmpty {
-            verifyPassword(key: saved, silent: true)
-        }
+        // Build sem key: acesso liberado
+        isActive = true
+        message = "Acesso liberado"
     }
 
-    var hasRememberedKey: Bool {
-        if let k = storedKey(), !k.isEmpty { return true }
-        return false
-    }
+    var hasRememberedKey: Bool { false }
 
     func beginLaunchSession() {
-        guard let saved = storedKey(), !saved.isEmpty else {
-            isActive = false; return
-        }
-        verifyPassword(key: saved, silent: true)
+        isActive = true
     }
 
     func activate(key: String, isAutoLogin: Bool = false) {
